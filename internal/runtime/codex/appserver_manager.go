@@ -32,6 +32,7 @@ import (
 	"csgclaw/internal/config"
 	agentruntime "csgclaw/internal/runtime"
 	runtimeinstructions "csgclaw/internal/runtime/instructions"
+	"csgclaw/internal/scion"
 )
 
 const (
@@ -164,6 +165,9 @@ func (m *appServerManager) Start(ctx context.Context, spec SessionSpec) (*Sessio
 				overrides = append(overrides, "--config", "shell_environment_policy.set."+key+"="+tomlQuotedKey(value))
 			}
 		}
+	}
+	if spec.ExecutionMode != ExecutionModeReadOnly {
+		overrides = append(overrides, scionShellEnvironmentOverrides(spec.Profile)...)
 	}
 	cmd, err := appServerCommandContext(ctx, spec.BinaryPath, overrides)
 	if err != nil {
@@ -1174,6 +1178,20 @@ func appServerTurnStartParamsWithInput(spec SessionSpec, threadID string, input 
 		params["permissions"] = readOnlyPermissionsProfile
 	}
 	return params
+}
+
+func scionShellEnvironmentOverrides(profile agentruntime.Profile) []string {
+	entries := scion.EnvEntries(profile.Env)
+	if len(entries) == 0 {
+		return nil
+	}
+	// The default shell_environment_policy filters names containing TOKEN;
+	// pin the per-turn Scion worker variables so `scn` can authenticate.
+	overrides := make([]string, 0, len(entries)*2)
+	for _, entry := range entries {
+		overrides = append(overrides, "--config", "shell_environment_policy.set."+entry.Key+"="+tomlQuotedKey(entry.Value))
+	}
+	return overrides
 }
 
 func appServerOverrides(spec SessionSpec) []string {

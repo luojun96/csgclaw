@@ -24,7 +24,7 @@ func (a *ConversationAdapter) Compact(ctx context.Context, req contract.CompactR
 }
 func (c *configuredConversation) Compact(ctx context.Context, req contract.CompactRequest) (contract.CompactResult, error) {
 	state := c.runtime.conversationState(c.runtimeID)
-	desired, scoped, shared, err := c.runtime.conversationRunSettings(agentruntime.Handle{RuntimeID: c.runtimeID}, req.RoomConfiguration, nil)
+	desired, scoped, shared, err := c.runtime.conversationRunSettings(agentruntime.Handle{RuntimeID: c.runtimeID}, req.RoomConfiguration, nil, nil)
 	if err != nil {
 		return contract.CompactResult{}, err
 	}

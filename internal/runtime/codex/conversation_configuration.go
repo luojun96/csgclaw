@@ -15,6 +15,7 @@ import (
 	agentruntime "csgclaw/internal/runtime"
 	"csgclaw/internal/runtime/conversationconfig"
 	"csgclaw/internal/sandbox"
+	"csgclaw/internal/scion"
 	"csgclaw/internal/skill/skillpath"
 	skill "csgclaw/internal/skill/state"
 	"golang.org/x/sync/semaphore"
@@ -70,7 +71,7 @@ func (c *configuredConversation) Run(ctx context.Context, request contract.TurnR
 	r := c.runtime
 	h := agentruntime.Handle{RuntimeID: c.runtimeID}
 	state := r.conversationState(c.runtimeID)
-	desired, scoped, shared, err := r.conversationRunSettings(h, request.RoomConfiguration, request.Model)
+	desired, scoped, shared, err := r.conversationRunSettings(h, request.RoomConfiguration, request.Model, request.ScionTask)
 	if err != nil {
 		return resultFromContext(ctx, err)
 	}
@@ -157,21 +158,30 @@ type roomThreadSettings struct {
 	WorkspaceDir string
 }
 
-func (r *Runtime) conversationRunSettings(h agentruntime.Handle, room *contract.RoomConfiguration, model *contract.TurnModel) (conversationconfig.Settings, *roomThreadSettings, bool, error) {
+func (r *Runtime) conversationRunSettings(h agentruntime.Handle, room *contract.RoomConfiguration, model *contract.TurnModel, scionTask *scion.TaskContext) (conversationconfig.Settings, *roomThreadSettings, bool, error) {
 	ref, err := r.deps.ResolveAgent(h)
 	if err != nil {
 		return conversationconfig.Settings{}, nil, false, err
 	}
 	base := conversationconfig.Settings{Profile: ref.Profile.Normalized(), Options: maps.Clone(ref.RuntimeOptions)}
+	hasScionEnv := scionTask.HasEnv()
+	if hasScionEnv {
+		base.Profile.Env = scion.MergeEnv(base.Profile.Env, scionTask.Env)
+		base.Profile = base.Profile.Normalized()
+	}
 	if room == nil {
 		changed := applyThreadSearchModel(&base.Profile, model)
-		return base, nil, !changed, nil
+		return base, nil, !changed && !hasScionEnv, nil
 	}
 	profile, err := r.deps.ResolveRoomProfile(ref.ID, room.RoomID, room.Configuration)
 	if err != nil {
 		return conversationconfig.Settings{}, nil, false, err
 	}
 	profile = profile.Normalized()
+	if hasScionEnv {
+		profile.Env = scion.MergeEnv(profile.Env, scionTask.Env)
+		profile = profile.Normalized()
+	}
 	applyThreadSearchModel(&profile, model)
 	opts := maps.Clone(ref.RuntimeOptions)
 	if opts == nil {
@@ -189,7 +199,7 @@ func (r *Runtime) conversationRunSettings(h agentruntime.Handle, room *contract.
 	// Room routes are stable for a given Agent and room. Keep changes that
 	// require a different process environment or native model catalog on the
 	// existing exclusive path.
-	if runtimeOpts.ExecutionMode == ExecutionModeStandard &&
+	if !hasScionEnv && runtimeOpts.ExecutionMode == ExecutionModeStandard &&
 		openCSGAuto(profile, profile.ModelID) == openCSGAuto(base.Profile, base.Profile.ModelID) &&
 		base.Profile.BaseURL != "" && room.RoomID != "" &&
 		profile.BaseURL == strings.TrimSuffix(base.Profile.BaseURL, "/llm")+"/tasks/"+url.PathEscape(room.RoomID)+"/llm" &&

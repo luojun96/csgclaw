@@ -10,15 +10,18 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"csgclaw/internal/scion"
 )
 
 type AgentResponseInput struct {
-	Input           string `json:"input"`
-	Extra           string `json:"extra,omitempty"`
-	ExtraType       string `json:"extra_type,omitempty"`
-	Model           string `json:"model,omitempty"`
-	ReasoningEffort string `json:"reasoning_effort,omitempty"`
-	Stream          bool   `json:"stream"`
+	Input           string             `json:"input"`
+	Extra           string             `json:"extra,omitempty"`
+	ExtraType       string             `json:"extra_type,omitempty"`
+	Model           string             `json:"model,omitempty"`
+	ReasoningEffort string             `json:"reasoning_effort,omitempty"`
+	Scion           *scion.TaskContext `json:"scion,omitempty"`
+	Stream          bool               `json:"stream"`
 }
 
 type AgentResponseEvent struct {
@@ -69,6 +72,11 @@ func (c *Client) StreamAgentResponse(ctx context.Context, agent, session string,
 		return fmt.Errorf("expected an Agent event stream, received %q", mediaType)
 	}
 	return readAgentResponseEvents(resp, handle)
+}
+
+func (c *Client) CancelAgentResponse(ctx context.Context, agent, session string) error {
+	path := "/api/v1/agents/" + url.PathEscape(agent) + "/sessions/" + url.PathEscape(session) + "/responses/cancel"
+	return c.DoNoContent(ctx, http.MethodPost, path)
 }
 
 func readAgentResponseEvents(resp *http.Response, handle func(AgentResponseEvent) error) error {

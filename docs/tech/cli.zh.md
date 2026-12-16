@@ -295,6 +295,9 @@ csgclaw-cli agent run --agent reviewer --prompt "总结当前变更"
 - JSONL 输出 `thread.started`、`turn.started`。成功时输出 `item.completed` 和 `turn.completed`，失败时输出 `turn.failed`。同时启用 `--stream` 时，CSGClaw 额外输出带 `item_id` 和正文 `delta` 的 `item.delta` 事件。失败、中断或流未正常完成时返回非零退出码。
 - `-` 或 `--stdin` 从 stdin 读取完整提示词。位置参数和管道输入同时提供时，管道内容作为附加上下文。`--prompt` 便于 Scion Worker 一类的进程调度工具直接传参。
 - `-o` 或 `--output-last-message` 在执行成功后把最终回复写入文件。`--timeout` 接受 `5m` 等时长。`--model` 和 `--reasoning-effort` 适用于 Codex Agent。工具执行权限由所选 Agent 的服务端配置决定。
+- 进程环境中存在 `SCION_TASK_TOKEN` 时，`exec`/`run` 进入 Scion Worker 模式：从 stdin（管道或 `--stdin`）读取任务 JSON，提示词取自 `--prompt`、位置参数或任务中的 `input.prompt`，并将任务 JSON 和白名单内的 `SCION_*` Worker 环境变量随本轮请求转发。交互式 `chat` 不受影响。
+- Worker 模式下 stdout 仍只输出最终回复，需要原始 JSON 结果的任务会原样收到，不附带 CLI 元数据。`--timeout`、`SIGINT` 和 `SIGTERM` 会取消服务端正在执行的响应。
+- Scion 任务不会自动检出仓库。运行时会收到指引：通过任务令牌使用 `scn` 或 Scion MCP 工具，或在编辑前核对本地工作区是否与 `SCION_REPO`、`SCION_REPO_GENERATION` 一致。
 
 #### `csgclaw agent list`
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -24,6 +25,7 @@ import (
 	"csgclaw/internal/conversationresource"
 	"csgclaw/internal/im"
 	agentruntime "csgclaw/internal/runtime"
+	"csgclaw/internal/scion"
 )
 
 const agentSessionResponseBodyLimit = 1024 * 1024
@@ -56,6 +58,7 @@ type agentSessionResponseRequest struct {
 	AutoProfile     string                       `json:"auto_profile,omitempty"`
 	AttachmentIDs   []string                     `json:"attachment_ids,omitempty"`
 	Input           json.RawMessage              `json:"input"`
+	Scion           json.RawMessage              `json:"scion,omitempty"`
 	Stream          *bool                        `json:"stream,omitempty"`
 	Extra           string                       `json:"extra,omitempty"`
 	ExtraType       string                       `json:"extra_type,omitempty"`
@@ -147,6 +150,10 @@ func (h *Handler) createAgentSessionResponse(w http.ResponseWriter, r *http.Requ
 	}
 	input.reasoningSummary = stream && wantsAgentSessionReasoningSummary(r.Header)
 	if input.userInput && !authorized {
+		writeSessionInputError(w, errSessionAuthorization)
+		return
+	}
+	if input.scionTask != nil && !authorized {
 		writeSessionInputError(w, errSessionAuthorization)
 		return
 	}
@@ -377,12 +384,18 @@ func (h *Handler) runSessionResponse(ctx context.Context, w http.ResponseWriter,
 	if input.resourcePrompt != "" {
 		turnInput = append(turnInput, agentengine.InputPart{Kind: agentengine.InputPartText, Text: input.resourcePrompt})
 	}
+	if input.scionTask != nil {
+		if taskPrompt := scion.RenderTaskPrompt(input.scionTask); taskPrompt != "" {
+			turnInput = append(turnInput, agentengine.InputPart{Kind: agentengine.InputPartText, Text: taskPrompt})
+		}
+	}
 	finishWork := h.reportRelayWork(runCtx, turn, input, relayRequestID)
 	cancelled := false
 	defer func() { finishWork(cancelled) }()
 	result := conversation.Run(runCtx, agentengine.TurnRequest{
 		Model:                       input.turnModel,
 		RoomConfiguration:           input.relayRoomConfiguration(),
+		ScionTask:                   input.scionTask,
 		ID:                          agentengine.TurnID(responseID),
 		ConversationKey:             agentengine.ConversationKey(binding.ConversationKey),
 		Admission:                   admission,
@@ -711,6 +724,10 @@ func (request *agentSessionResponseRequest) readJSON(decoder *json.Decoder, body
 			err = decoder.Decode(&request.RelayTurn)
 		case strings.EqualFold(name, "input"):
 			err = decoder.Decode(&request.Input)
+		case strings.EqualFold(name, "scion"):
+			body.fieldEnd = decoder.InputOffset() + agentSessionResponseBodyLimit
+			err = decoder.Decode(&request.Scion)
+			body.fieldEnd = 0
 		case strings.EqualFold(name, "user_input"):
 			err = decoder.Decode(&request.UserInput)
 		case strings.EqualFold(name, "stream"):
@@ -787,7 +804,35 @@ func (request *agentSessionResponseRequest) parseInput(uploads []agentSessionInp
 	if extraContext != "" {
 		input.Text = strings.TrimSpace(input.Text + "\n\n" + extraContext)
 	}
+	scionTask, err := parseAgentSessionScionTask(request.Scion)
+	if err != nil {
+		return agentSessionInput{}, false, err
+	}
+	input.scionTask = scionTask
 	return input, request.Stream != nil && *request.Stream, nil
+}
+
+func parseAgentSessionScionTask(raw json.RawMessage) (*scion.TaskContext, error) {
+	if len(bytes.TrimSpace(raw)) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, nil
+	}
+	var request struct {
+		Task json.RawMessage   `json:"task"`
+		Env  map[string]string `json:"env"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		return nil, &agentSessionRequestValidationError{param: "scion", message: fmt.Sprintf("decode scion task context: %v", err)}
+	}
+	if err := ensureJSONEOF(decoder); err != nil {
+		return nil, &agentSessionRequestValidationError{param: "scion", message: fmt.Sprintf("decode scion task context: %v", err)}
+	}
+	taskContext, err := scion.ValidateTaskContext(request.Task, request.Env)
+	if err != nil {
+		return nil, &agentSessionRequestValidationError{param: "scion", message: err.Error()}
+	}
+	return taskContext, nil
 }
 
 func renderAgentSessionExtraContext(extraType, extra string) (string, error) {

@@ -16,6 +16,7 @@ import (
 
 	agentruntime "csgclaw/internal/runtime"
 	larkextension "csgclaw/internal/runtimeextension/larkcli"
+	"csgclaw/internal/scion"
 )
 
 type liveSession struct {
@@ -141,6 +142,11 @@ func buildSessionEnv(spec SessionSpec) []string {
 	// credential projected by the Controller may be used, never inherited state.
 	if token := strings.TrimSpace(spec.Profile.Env[agentAccessTokenEnv]); token != "" {
 		envMap[agentAccessTokenEnv] = token
+	}
+	// Scion worker credentials are scoped to one turn and must reach `scn` and
+	// tool subprocesses even in read-only execution mode.
+	for _, entry := range scion.EnvEntries(spec.Profile.Env) {
+		envMap[entry.Key] = entry.Value
 	}
 	keys := make([]string, 0, len(envMap))
 	for key := range envMap {

@@ -3,6 +3,7 @@ package contract
 import (
 	"context"
 	"csgclaw/internal/modelcap"
+	"csgclaw/internal/scion"
 	"csgclaw/internal/taskconfig"
 )
 
@@ -148,6 +149,7 @@ type TurnRequest struct {
 	StreamReasoningSummary      bool `json:"-"`
 
 	RoomConfiguration *RoomConfiguration   `json:"-"`
+	ScionTask         *scion.TaskContext   `json:"-"`
 	ImageGeneration   *ImageGenerationTask `json:"image_generation,omitempty"`
 	VideoGeneration   *VideoGenerationTask `json:"video_generation,omitempty"`
 	ID                TurnID               `json:"id"`

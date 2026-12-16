@@ -295,6 +295,9 @@ csgclaw-cli agent run --agent reviewer --prompt "Summarize the changes"
 - JSONL emits `thread.started`, `turn.started`, and either `item.completed` followed by `turn.completed`, or `turn.failed`. Add `--stream` to also receive CSGClaw `item.delta` events with `item_id` and text `delta`. A failed, interrupted, or incomplete turn exits nonzero.
 - Pass `-` or `--stdin` to read the full prompt from stdin. Piped text alongside a positional prompt is passed as additional context. `--prompt` provides a direct flag for process launchers such as Scion workers.
 - `-o` or `--output-last-message` writes the final answer to a file after a successful turn. `--timeout` accepts a duration such as `5m`. `--model` and `--reasoning-effort` apply to Codex agents. Tool execution uses the selected Agent's server-side permissions.
+- When `SCION_TASK_TOKEN` is set in the process environment, `exec`/`run` enters Scion worker mode. It reads the task JSON from stdin (piped or `--stdin`), takes the prompt from `--prompt`, positional arguments, or `input.prompt` in the task, and forwards the task JSON plus allowlisted `SCION_*` worker variables with the turn. Interactive chat is unaffected.
+- In worker mode stdout still contains only the final answer, so tasks that expect a raw JSON result receive it without CLI metadata. `--timeout`, `SIGINT`, and `SIGTERM` cancel the server-side response.
+- Scion turns do not create a repository checkout. The runtime is instructed to use `scn` or Scion MCP tools with the task-scoped token, or to verify that an existing checkout matches `SCION_REPO` and `SCION_REPO_GENERATION` before editing.
 
 #### `csgclaw agent list`
 

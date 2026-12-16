@@ -9,6 +9,7 @@ import (
 	"csgclaw/internal/modelpreset"
 	agentruntime "csgclaw/internal/runtime"
 	"csgclaw/internal/runtime/conversationconfig"
+	"csgclaw/internal/scion"
 )
 
 func (r *Runtime) conversationState(runtimeID string) *conversationconfig.State {
@@ -62,10 +63,14 @@ func (r *Runtime) configuredConversation(runtimeID string) contract.RuntimeConve
 		if err := r.validateTurnProtocol(ctx, ref.Profile); err != nil {
 			return err
 		}
+		hasScionEnv := request.ScionTask.HasEnv()
+		if hasScionEnv {
+			ref.Profile.Env = scion.MergeEnv(ref.Profile.Env, request.ScionTask.Env)
+		}
 		desired := conversationconfig.Settings{Profile: ref.Profile.Normalized(), Options: options}
 		_, applied := state.Current()
 		if !state.Matches(desired) {
-			if applied || request.RoomConfiguration != nil {
+			if applied || request.RoomConfiguration != nil || hasScionEnv {
 				if _, err = r.Stop(ctx, h); err != nil {
 					return err
 				}

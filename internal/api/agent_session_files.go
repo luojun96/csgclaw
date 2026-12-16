@@ -17,6 +17,7 @@ import (
 	"csgclaw/internal/apitypes"
 	"csgclaw/internal/channel/csgclaw/delivery"
 	"csgclaw/internal/im"
+	"csgclaw/internal/scion"
 )
 
 type agentSessionInput struct {
@@ -32,6 +33,7 @@ type agentSessionInput struct {
 	autoProfile                 string
 	reasoningSummary            bool
 	turnModel                   *agentengine.TurnModel
+	scionTask                   *scion.TaskContext
 	preservePendingInteractions bool
 	respondingTo                string
 	userInput                   bool

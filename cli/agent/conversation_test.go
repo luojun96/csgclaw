@@ -146,17 +146,121 @@ func TestConversationChatReusesSession(t *testing.T) {
 }
 
 func TestConversationTimeoutCancelsRequest(t *testing.T) {
+	canceled := false
 	run := &command.Context{
 		Stdout: io.Discard, Stderr: io.Discard,
 		HTTPClient: conversationDoFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/api/v1/agents/reviewer/sessions/timed-out-session/responses/cancel" {
+				if req.Method != http.MethodPost {
+					t.Fatalf("cancel method = %s", req.Method)
+				}
+				canceled = true
+				return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
 			<-req.Context().Done()
 			return nil, req.Context().Err()
 		}),
 	}
-	err := NewCmd().Run(context.Background(), run, []string{"exec", "--agent", "reviewer", "--timeout", "10ms", "prompt"}, command.GlobalOptions{})
+	err := NewCmd().Run(context.Background(), run, []string{"exec", "--agent", "reviewer", "--session-id", "timed-out-session", "--timeout", "10ms", "prompt"}, command.GlobalOptions{})
 	if err != context.DeadlineExceeded {
 		t.Fatalf("error = %v, want deadline exceeded", err)
 	}
+	if !canceled {
+		t.Fatal("timeout did not call the cancel endpoint")
+	}
+}
+
+func TestConversationScionWorkerForwardsTaskAndEnv(t *testing.T) {
+	t.Setenv("SCION_TASK_TOKEN", "scna_wk_secret")
+	t.Setenv("SCION_REPO", "OpenCSG/demo")
+	t.Setenv("SCION_TOKEN", "parent-token")
+	for _, test := range []struct {
+		name   string
+		args   []string
+		task   string
+		prompt string
+	}{
+		{
+			name:   "explicit prompt",
+			args:   []string{"exec", "--agent", "reviewer", "--prompt", "explicit prompt"},
+			task:   `{"input":{"prompt":"task prompt"},"review_number":12}`,
+			prompt: "explicit prompt",
+		},
+		{
+			name:   "prompt from task",
+			args:   []string{"exec", "--agent", "reviewer", "--stdin"},
+			task:   `{"input":{"prompt":"task prompt"}}`,
+			prompt: "task prompt",
+		},
+		{
+			name:   "fallback prompt",
+			args:   []string{"exec", "--agent", "reviewer", "--stdin"},
+			task:   `{"repo":"OpenCSG/demo"}`,
+			prompt: "Execute the Scion task provided in the task context.",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var got apiclient.AgentResponseInput
+			run := &command.Context{
+				Stdin: conversationPipedInput(t, test.task), Stdout: io.Discard, Stderr: io.Discard,
+				HTTPClient: conversationDoFunc(func(req *http.Request) (*http.Response, error) {
+					if req.Method != http.MethodPost || req.URL.Path != "/api/v1/agents/reviewer/sessions/session-id/responses" {
+						t.Fatalf("request = %s %s", req.Method, req.URL.Path)
+					}
+					if err := json.NewDecoder(req.Body).Decode(&got); err != nil {
+						return nil, err
+					}
+					return conversationResponse(agentTextEvent + agentTurnEnd), nil
+				}),
+			}
+			args := append(test.args, "--session-id", "session-id")
+			if err := NewCmd().Run(context.Background(), run, args, command.GlobalOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if got.Input != test.prompt {
+				t.Fatalf("prompt = %q, want %q", got.Input, test.prompt)
+			}
+			if got.Scion == nil || string(got.Scion.Task) != test.task {
+				t.Fatalf("scion task = %#v", got.Scion)
+			}
+			if got.Scion.Env["SCION_TASK_TOKEN"] != "scna_wk_secret" || got.Scion.Env["SCION_REPO"] != "OpenCSG/demo" {
+				t.Fatalf("scion env = %#v", got.Scion.Env)
+			}
+			if _, ok := got.Scion.Env["SCION_TOKEN"]; ok {
+				t.Fatal("forwarded parent SCION_TOKEN")
+			}
+		})
+	}
+}
+
+func TestConversationScionWorkerRejectsInvalidTask(t *testing.T) {
+	t.Setenv("SCION_TASK_TOKEN", "scna_wk_secret")
+	run := &command.Context{
+		Stdin: conversationPipedInput(t, "not-json"), Stdout: io.Discard, Stderr: io.Discard,
+		HTTPClient: conversationDoFunc(func(req *http.Request) (*http.Response, error) {
+			t.Fatal("invalid task reached the API")
+			return nil, nil
+		}),
+	}
+	if err := NewCmd().Run(context.Background(), run, []string{"exec", "--agent", "reviewer", "--stdin"}, command.GlobalOptions{}); err == nil {
+		t.Fatal("expected invalid task error")
+	}
+}
+
+func conversationPipedInput(t *testing.T, content string) *os.File {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	return reader
 }
 
 func conversationResponse(body string) *http.Response {

@@ -1072,6 +1072,74 @@ func TestParseAgentSessionResponseRequestHonorsStreamFlag(t *testing.T) {
 	}
 }
 
+func TestAgentSessionResponsesPassesScionTaskContext(t *testing.T) {
+	var gotRequest agentengine.TurnRequest
+	engine := &fakeSessionEngine{run: func(_ context.Context, _ string, request agentengine.TurnRequest, _ agentengine.EventSink) agentengine.TurnResult {
+		gotRequest = request
+		return agentengine.TurnResult{Status: agentengine.TurnSucceeded, Output: "{}"}
+	}}
+	handler, _, _, _ := newAgentSessionTestHandler(t, []agent.Agent{sessionCodexAgent("agent-alpha", "Alpha")}, engine, "")
+	recorder := performAgentSessionRequest(t, handler, "Alpha", "session-scion", map[string]any{
+		"input": "review",
+		"scion": map[string]any{
+			"task": map[string]any{"input": map[string]any{"prompt": "review"}, "review_number": 12},
+			"env":  map[string]string{"SCION_TASK_TOKEN": "scna_wk_secret", "SCION_REPO": "OpenCSG/demo"},
+		},
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", recorder.Code, recorder.Body.String())
+	}
+	if gotRequest.ScionTask == nil || gotRequest.ScionTask.Env["SCION_TASK_TOKEN"] != "scna_wk_secret" || gotRequest.ScionTask.Env["SCION_REPO"] != "OpenCSG/demo" {
+		t.Fatalf("scion task = %#v", gotRequest.ScionTask)
+	}
+	text := sessionTurnText(gotRequest)
+	if !strings.Contains(text, "Task JSON:") || !strings.Contains(text, `"review_number":12`) || !strings.Contains(text, "SCION_TASK_TOKEN") {
+		t.Fatalf("turn text missing scion task prompt: %s", text)
+	}
+	if strings.Contains(text, "scna_wk_secret") {
+		t.Fatal("turn text leaked Scion task token")
+	}
+}
+
+func TestAgentSessionResponsesRejectsUnauthorizedScionContext(t *testing.T) {
+	engine := &fakeSessionEngine{}
+	handler, _, _, _ := newAgentSessionTestHandler(t, []agent.Agent{sessionCodexAgent("agent-alpha", "Alpha")}, engine, "")
+	payload, err := json.Marshal(map[string]any{
+		"input": "review",
+		"scion": map[string]any{"env": map[string]string{"SCION_TASK_TOKEN": "scna_wk_secret"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-alpha/sessions/session-scion/responses", bytes.NewReader(payload))
+	handler.Routes().ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestParseAgentSessionResponseRequestScionValidation(t *testing.T) {
+	for _, body := range []string{
+		`{"input":"review","scion":{"env":{"SCION_TOKEN":"parent"}}}`,
+		`{"input":"review","scion":{"task":["not","an","object"]}}`,
+		`{"input":"review","scion":{"task":{},"unknown":true}}`,
+		`{"input":"review","scion":{}}`,
+	} {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		if input, _, err := parseAgentSessionResponseRequest(recorder, request, false); err == nil || input.scionTask != nil {
+			t.Fatalf("body %s: input = %#v, err = %v", body, input, err)
+		}
+	}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"input":"review","scion":{"task":{"input":{"prompt":"review"}},"env":{"SCION_TASK_TOKEN":"scna_wk_secret"}}}`))
+	input, _, err := parseAgentSessionResponseRequest(recorder, request, false)
+	if err != nil || input.scionTask == nil || input.scionTask.Env["SCION_TASK_TOKEN"] != "scna_wk_secret" {
+		t.Fatalf("input = %#v, err = %v", input.scionTask, err)
+	}
+}
+
 func sessionCodexAgent(id, name string) agent.Agent {
 	item := completeWorkerAgent(id, name)
 	item.RuntimeKind = agent.RuntimeKindCodex

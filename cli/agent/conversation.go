@@ -13,6 +13,7 @@ import (
 
 	"csgclaw/cli/command"
 	"csgclaw/internal/apiclient"
+	"csgclaw/internal/scion"
 
 	"github.com/google/uuid"
 	"golang.org/x/term"
@@ -106,7 +107,12 @@ func (c cmd) runConversation(ctx context.Context, run *command.Context, name str
 		return fmt.Errorf("--stream with structured output requires --json or --format jsonl")
 	}
 	var err error
-	input.Input, input.Extra, err = execPrompt(run.Stdin, positional, prompt, fromStdin)
+	workerEnv := scion.CaptureEnv(os.Environ())
+	if scion.IsWorkerEnv(workerEnv) {
+		input.Input, input.Scion, err = execScionWorkerPrompt(run.Stdin, positional, prompt, fromStdin, workerEnv)
+	} else {
+		input.Input, input.Extra, err = execPrompt(run.Stdin, positional, prompt, fromStdin)
+	}
 	if err != nil {
 		return err
 	}
@@ -114,6 +120,43 @@ func (c cmd) runConversation(ctx context.Context, run *command.Context, name str
 		input.ExtraType = "plain_text"
 	}
 	return executeAgentTurn(ctx, run, client, opts, input)
+}
+
+func execScionWorkerPrompt(stdin io.Reader, args []string, prompt string, fromStdin bool, workerEnv map[string]string) (string, *scion.TaskContext, error) {
+	if len(args) > 1 || len(args) == 1 && (prompt != "" || fromStdin) || prompt != "" && fromStdin {
+		return "", nil, fmt.Errorf("specify a single prompt using PROMPT, --prompt, or --stdin")
+	}
+	if len(args) == 1 {
+		prompt = args[0]
+		fromStdin = prompt == "-"
+	}
+	if fromStdin {
+		prompt = ""
+	}
+	var task json.RawMessage
+	if fromStdin || isPipedInput(stdin) {
+		raw, err := readPromptInput(stdin, scion.MaxTaskBytes)
+		if err != nil {
+			return "", nil, err
+		}
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			task = json.RawMessage(trimmed)
+		}
+	}
+	if task != nil && strings.TrimSpace(prompt) == "" {
+		prompt = scion.ExtractPrompt(task)
+		if strings.TrimSpace(prompt) == "" {
+			prompt = scion.FallbackPrompt
+		}
+	}
+	if strings.TrimSpace(prompt) == "" && task == nil {
+		return "", nil, fmt.Errorf("provide a prompt or send a Scion task JSON on stdin")
+	}
+	taskContext, err := scion.ValidateTaskContext(task, workerEnv)
+	if err != nil {
+		return "", nil, err
+	}
+	return prompt, taskContext, nil
 }
 
 func execPrompt(stdin io.Reader, args []string, prompt string, fromStdin bool) (string, string, error) {
@@ -257,6 +300,9 @@ func executeAgentTurn(ctx context.Context, run *command.Context, client *apiclie
 	})
 	if ctx.Err() != nil {
 		err = ctx.Err()
+		cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = client.CancelAgentResponse(cancelCtx, opts.agent, opts.session)
+		cancel()
 	}
 	text := answer.String()
 	if err == nil && opts.outputFile != "" {

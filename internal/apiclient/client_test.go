@@ -59,6 +59,25 @@ func TestRuntimeCallerScopeOnJSONAndStreamRequests(t *testing.T) {
 	}
 }
 
+func TestCancelAgentResponseRouteAndErrors(t *testing.T) {
+	rec := &recordingHTTPClient{}
+	client := New("http://example.test", "", rec).WithCallerAgentID("agent-manager")
+	if err := client.CancelAgentResponse(context.Background(), "agent one", "session/1"); err != nil {
+		t.Fatal(err)
+	}
+	want := "POST /api/v1/agents/agent%20one/sessions/session%2F1/responses/cancel"
+	if len(rec.requests) != 1 || rec.requests[0] != want {
+		t.Fatalf("requests = %v, want %s", rec.requests, want)
+	}
+	if rec.callerIDs[0] != "agent-manager" {
+		t.Fatalf("caller = %q", rec.callerIDs[0])
+	}
+	rec = &recordingHTTPClient{status: http.StatusUnauthorized, body: `{"error":{"message":"unauthorized"}}`}
+	if err := New("http://example.test", "", rec).CancelAgentResponse(context.Background(), "agent", "session"); err == nil || !strings.Contains(err.Error(), "unauthorized") {
+		t.Fatalf("cancel error = %v", err)
+	}
+}
+
 func TestClientUsesExpectedRoutes(t *testing.T) {
 	ctx := context.Background()
 	tests := []struct {
